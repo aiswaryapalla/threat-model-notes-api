@@ -1,0 +1,35 @@
+name: verify
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-threats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get the Notes API under test
+        uses: actions/checkout@v5
+        with:
+          repository: aiswaryapalla/devsecops-pipeline
+          path: target
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Start the vulnerable app (same Flask and Werkzeug versions as its Dockerfile)
+        run: |
+          # separate venv: the app pins old, vulnerable packages on purpose
+          python -m venv /tmp/appenv
+          /tmp/appenv/bin/pip install -r target/app/requirements.txt
+          pip install -r requirements.txt
+          cd target/app && NOTES_DB=/tmp/notes.db nohup /tmp/appenv/bin/python app.py > /tmp/app.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5000/health && break; sleep 1; done
+      - name: Check every threat against the running app
+        run: |
+          python verify/verify_threats.py http://127.0.0.1:5000 | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "^T1   CONFIRMED" result.txt && grep -q "^T3   CONFIRMED" result.txt
